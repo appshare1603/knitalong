@@ -129,8 +129,8 @@ export default function SignInPage() {
     setMessage("");
 
     if (mode === "verify") {
-      if (!/^[0-9]{6}$/.test(confirmationCode)) {
-        setError("Bitte gib den sechsstelligen Bestätigungscode ein.");
+      if (!/^([0-9]{6}|[0-9]{8})$/.test(confirmationCode)) {
+        setError("Bitte gib den sechs- oder achtstelligen Bestätigungscode ein.");
         return;
       }
       setLoading(true);
@@ -376,7 +376,7 @@ export default function SignInPage() {
           {mode === "signup" && <><label htmlFor="name">Wie dürfen wir dich nennen?</label><input id="name" name="name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Dein Anzeigename" autoComplete="nickname" required /></>}
           {mode === "signup" && <><label htmlFor="signup-instagram">Instagram-Profil (optional)</label><input id="signup-instagram" name="instagram_handle" value={instagramHandle} onChange={(event) => setInstagramHandle(event.target.value)} placeholder="@deinprofil" maxLength={31} autoComplete="off" /><p className="form-note instagram-hint">Nur dein Nutzername, z. B. @maschenliebe. Kein Passwort oder vollständiger Link.</p></>}
           <label htmlFor="email">E-Mail-Adresse</label><input ref={emailInputRef} id="email" name="email" type="email" value={email} onChange={(event) => { setEmail(event.target.value); if (mode === "verify") setConfirmationCode(""); }} placeholder="du@beispiel.de" autoComplete="email" required />
-          {mode === "verify" && <><label htmlFor="confirmation-code">Bestätigungscode</label><input id="confirmation-code" name="confirmation-code" type="text" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={confirmationCode} onChange={(event) => setConfirmationCode(event.target.value)} placeholder="6-stelliger Code" required /><p className="form-note recovery-note">Gib den Code aus deiner Bestätigungsmail ein. Falls du einen Link erhalten hast, kannst du auch diesen verwenden.</p></>}
+          {mode === "verify" && <><label htmlFor="confirmation-code">Bestätigungscode</label><input id="confirmation-code" name="confirmation-code" type="text" inputMode="numeric" autoComplete="one-time-code" pattern="([0-9]{6}|[0-9]{8})" maxLength={8} value={confirmationCode} onChange={(event) => setConfirmationCode(event.target.value)} placeholder="6- oder 8-stelliger Code" required /><p className="form-note recovery-note">Gib den Code aus deiner Bestätigungsmail ein. Falls du einen Link erhalten hast, kannst du auch diesen verwenden.</p></>}
           {(mode === "signup" || mode === "signin") && <><label htmlFor="password">Passwort</label><div className="password-field"><input id="password" name="password" type={showPassword ? "text" : "password"} value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Mindestens 6 Zeichen" minLength={6} autoComplete={mode === "signup" ? "new-password" : "current-password"} required /><button className="password-toggle" type="button" onClick={() => setShowPassword((current) => !current)} aria-label={showPassword ? "Passwort verbergen" : "Passwort anzeigen"} aria-pressed={showPassword}>{showPassword ? "Verbergen" : "Anzeigen"}</button></div></>}
           {mode === "signin" && <button className="forgot-password" type="button" onClick={() => { setMode("recovery"); setPassword(""); setError(""); setMessage(""); }}>Kennwort vergessen?</button>}
           {mode === "recovery" && <p className="form-note recovery-note">Gib deine E-Mail-Adresse ein. Du erhältst einen Link, mit dem du ein neues Kennwort festlegen kannst.</p>}
