@@ -1,20 +1,38 @@
 "use client";
 
 import Link from "next/link";
-import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import type { AuthError } from "@supabase/supabase-js";
 import { supabase } from "@/lib/supabase/client";
 import SiteHeader from "@/components/SiteHeader";
 import { useAuth } from "@/components/AuthProvider";
 
-type AuthMode = "signup" | "signin" | "recovery";
+type AuthMode = "signup" | "signin" | "recovery" | "verify";
 type Profile = { id: string; display_name: string; language: string; age_confirmed: boolean; instagram_handle: string | null; avatar_url: string | null; experience_level: string | null; role: "Visitor" | "Admin" };
 
+function confirmationError(error: AuthError, action: "verify" | "resend") {
+  if (error.status === 429 || error.code === "over_email_send_rate_limit" || error.code === "over_request_rate_limit") {
+    return "Zu viele Anfragen. Bitte warte etwas und versuche es später erneut.";
+  }
+  if (error.name === "AuthRetryableFetchError" || (error.status !== undefined && error.status >= 500)) {
+    return "Der Anmeldedienst ist nicht erreichbar. Bitte versuche es später erneut.";
+  }
+  if (action === "verify" && (error.code === "otp_expired" || error.code === "invalid_token")) {
+    return "Der Code ist ungültig oder abgelaufen. Bitte prüfe ihn oder fordere einen neuen an.";
+  }
+  return action === "verify"
+    ? "Der Code konnte nicht bestätigt werden. Bitte prüfe ihn oder versuche es später erneut."
+    : "Die Bestätigungsmail konnte nicht erneut angefordert werden. Bitte versuche es später erneut.";
+}
+
 export default function SignInPage() {
-  const { refreshProfile } = useAuth();
+  const { loading: authLoading, refreshProfile } = useAuth();
   const [mode, setMode] = useState<AuthMode>("signup");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmationCode, setConfirmationCode] = useState("");
+  const emailInputRef = useRef<HTMLInputElement>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [instagramHandle, setInstagramHandle] = useState("");
   const [savingInstagram, setSavingInstagram] = useState(false);
@@ -110,6 +128,35 @@ export default function SignInPage() {
     setError("");
     setMessage("");
 
+    if (mode === "verify") {
+      if (!/^[0-9]{6}$/.test(confirmationCode)) {
+        setError("Bitte gib den sechsstelligen Bestätigungscode ein.");
+        return;
+      }
+      setLoading(true);
+      try {
+        const { data, error: verifyError } = await supabase.auth.verifyOtp({
+          email: email.trim(),
+          token: confirmationCode,
+          type: "signup",
+        });
+        if (verifyError) {
+          setError(confirmationError(verifyError, "verify"));
+        } else if (data.session && data.user) {
+          setConfirmationCode("");
+          setMode("signin");
+          await loadProfile(data.user.id);
+        } else {
+          setError("Der Bestätigungsstatus konnte nicht geprüft werden. Bitte melde dich an oder fordere einen neuen Code an.");
+        }
+      } catch {
+        setError("Der Anmeldedienst ist nicht erreichbar. Bitte versuche es später erneut.");
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
     if (mode === "recovery") {
       setLoading(true);
       try {
@@ -117,12 +164,18 @@ export default function SignInPage() {
           redirectTo: "https://knitalong.vercel.app/kennwort-zuruecksetzen",
         });
         if (recoveryError) {
-          setError("Die Anfrage konnte nicht verarbeitet werden. Bitte versuche es später erneut.");
+          if (recoveryError.status === 429 || recoveryError.code === "over_email_send_rate_limit" || recoveryError.code === "over_request_rate_limit") {
+            setError("Zu viele Anfragen. Bitte warte etwas und versuche es später erneut.");
+          } else if (recoveryError.name === "AuthRetryableFetchError") {
+            setError("Der Anmeldedienst ist nicht erreichbar. Bitte prüfe deine Internetverbindung und versuche es erneut.");
+          } else {
+            setError("Der Wiederherstellungslink konnte nicht angefordert werden. Bitte versuche es später erneut oder wende dich an den Support.");
+          }
         } else {
           setMessage("Falls ein Konto mit dieser E-Mail-Adresse existiert, erhältst du einen Link zum Zurücksetzen deines Kennworts.");
         }
       } catch {
-        setError("Die Anfrage konnte nicht verarbeitet werden. Bitte versuche es später erneut.");
+        setError("Der Anmeldedienst ist nicht erreichbar. Bitte prüfe deine Internetverbindung und versuche es erneut.");
       } finally {
         setLoading(false);
       }
@@ -141,20 +194,50 @@ export default function SignInPage() {
     }
 
     setLoading(true);
-    const result = mode === "signup"
-      ? await supabase.auth.signUp({ email, password, options: { data: { display_name: name.trim(), age_confirmed: true, instagram_handle: normalizedInstagramHandle || null } } })
-      : await supabase.auth.signInWithPassword({ email, password });
-    setLoading(false);
+    try {
+      const result = mode === "signup"
+        ? await supabase.auth.signUp({ email: email.trim(), password, options: { data: { display_name: name.trim(), age_confirmed: true, instagram_handle: normalizedInstagramHandle || null } } })
+        : await supabase.auth.signInWithPassword({ email: email.trim(), password });
 
-    if (result.error) {
-      setError(result.error.message);
-      return;
+      if (result.error) {
+        setError(result.error.message);
+        return;
+      }
+
+      if (mode === "signup" && !result.data.session) {
+        setPassword("");
+        setConfirmationCode("");
+        setMode("verify");
+        setMessage("Falls für diese Adresse eine Bestätigung erforderlich ist, prüfe dein Postfach und verwende den Link oder den Code.");
+      } else {
+        if (result.data.user) await loadProfile(result.data.user.id);
+        setMessage(mode === "signup" ? "Registrierung erfolgreich." : "Anmeldung erfolgreich. Du kannst jetzt einen Raum besuchen.");
+      }
+    } catch {
+      setError("Der Anmeldedienst ist nicht erreichbar. Bitte versuche es später erneut.");
+    } finally {
+      setLoading(false);
     }
+  }
 
-    if (mode === "signin" && result.data.user) await loadProfile(result.data.user.id);
-    setMessage(mode === "signup"
-      ? "Konto angelegt. Bitte prüfe deine E-Mail zur Bestätigung."
-      : "Anmeldung erfolgreich. Du kannst jetzt einen Raum besuchen.");
+  async function resendConfirmation() {
+    if (!emailInputRef.current?.reportValidity()) return;
+    setError("");
+    setMessage("");
+    setLoading(true);
+    try {
+      const { error: resendError } = await supabase.auth.resend({ type: "signup", email: email.trim() });
+      if (resendError) {
+        setError(confirmationError(resendError, "resend"));
+      } else {
+        setConfirmationCode("");
+        setMessage("Falls für diese Adresse eine Bestätigung erforderlich ist, erhältst du eine E-Mail.");
+      }
+    } catch {
+      setError("Der Anmeldedienst ist nicht erreichbar. Bitte versuche es später erneut.");
+    } finally {
+      setLoading(false);
+    }
   }
 
   async function signOut() {
@@ -288,19 +371,22 @@ export default function SignInPage() {
           <form className="instagram-profile-form account-profile-form" onSubmit={saveProfile}><p className="eyebrow">Private Angaben</p><label htmlFor="first-name">Vorname (privat, optional)</label><input id="first-name" value={firstName} onChange={(event) => setFirstName(event.target.value)} autoComplete="given-name" /><label htmlFor="last-name">Nachname (privat, optional)</label><input id="last-name" value={lastName} onChange={(event) => setLastName(event.target.value)} autoComplete="family-name" /><label htmlFor="experience-level">Strickerfahrung</label><select id="experience-level" value={experienceLevel} onChange={(event) => setExperienceLevel(event.target.value)}><option value="">Bitte auswählen</option><option value="beginner">Beginner</option><option value="some_experience">Etwas Erfahrung</option><option value="experienced">Viel Erfahrung</option></select><label htmlFor="avatar-file">Profilbild (optional)</label><input id="avatar-file" type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => handleAvatarFile(event.target.files?.[0])} />{profile.avatar_url && <label className="check-row avatar-remove"><input type="checkbox" checked={removeAvatar} onChange={(event) => { setRemoveAvatar(event.target.checked); if (event.target.checked) { setAvatarFile(null); setAvatarPreview(""); } }} /><span>Profilbild entfernen</span></label>}<p className="form-note">Bild wird auf maximal 512×512 Pixel verkleinert, als WebP gespeichert und Metadaten werden verworfen. Vor- und Nachname bleiben privat.</p>{profileMessage && <p className="form-message" role="status">{profileMessage}</p>}<button className="button button-dark button-wide" type="submit" disabled={savingProfile}>{savingProfile ? "Wird gespeichert …" : "Profil speichern"}</button></form>
           <form className="instagram-profile-form" onSubmit={saveInstagramHandle}><label htmlFor="instagram-handle">Instagram-Profil (optional)</label><input id="instagram-handle" name="instagram_handle" value={instagramHandle} onChange={(event) => setInstagramHandle(event.target.value)} placeholder="@deinprofil" maxLength={31} autoComplete="off" /><p className="form-note">Nur dein Nutzername; kein Passwort oder vollständiger Link.</p>{instagramMessage && <p className="form-message" role="status">{instagramMessage}</p>}<button className="button button-dark button-wide" type="submit" disabled={savingInstagram}>{savingInstagram ? "Wird gespeichert …" : "Instagram-Profil speichern"}</button></form>
           <form className="instagram-profile-form" onSubmit={updateEmail}><label htmlFor="new-email">E-Mail-Adresse ändern</label><input id="new-email" type="email" value={newEmail} onChange={(event) => setNewEmail(event.target.value)} autoComplete="email" required /><p className="form-note">Die neue Adresse wird erst nach Bestätigung wirksam.</p>{emailMessage && <p className="form-message" role="status">{emailMessage}</p>}<button className="button button-dark button-wide" type="submit">Bestätigungslink senden</button></form>
-          <Link className="button button-dark button-wide" href="/raeume/leise-maschen">Zum Raum <span aria-hidden="true">↗</span></Link><button className="mode-toggle" type="button" onClick={signOut}>Abmelden</button></section> : <form className="auth-form" onSubmit={handleSubmit}>
-          <div className="form-heading"><span className="form-step">01 / 01</span><h2>{mode === "signup" ? "Konto erstellen" : mode === "recovery" ? "Kennwort vergessen" : "Willkommen zurück"}</h2></div>
+          <Link className="button button-dark button-wide" href="/raeume/leise-maschen">Zum Raum <span aria-hidden="true">↗</span></Link><button className="mode-toggle" type="button" onClick={signOut}>Abmelden</button></section> : <form className="auth-form" method="post" onSubmit={handleSubmit}>
+          <div className="form-heading"><span className="form-step">01 / 01</span><h2>{mode === "signup" ? "Konto erstellen" : mode === "verify" ? "E-Mail bestätigen" : mode === "recovery" ? "Kennwort vergessen" : "Willkommen zurück"}</h2></div>
           {mode === "signup" && <><label htmlFor="name">Wie dürfen wir dich nennen?</label><input id="name" name="name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Dein Anzeigename" autoComplete="nickname" required /></>}
           {mode === "signup" && <><label htmlFor="signup-instagram">Instagram-Profil (optional)</label><input id="signup-instagram" name="instagram_handle" value={instagramHandle} onChange={(event) => setInstagramHandle(event.target.value)} placeholder="@deinprofil" maxLength={31} autoComplete="off" /><p className="form-note instagram-hint">Nur dein Nutzername, z. B. @maschenliebe. Kein Passwort oder vollständiger Link.</p></>}
-          <label htmlFor="email">E-Mail-Adresse</label><input id="email" name="email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="du@beispiel.de" autoComplete="email" required />
-          {mode !== "recovery" && <><label htmlFor="password">Passwort</label><div className="password-field"><input id="password" name="password" type={showPassword ? "text" : "password"} value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Mindestens 6 Zeichen" minLength={6} autoComplete={mode === "signup" ? "new-password" : "current-password"} required /><button className="password-toggle" type="button" onClick={() => setShowPassword((current) => !current)} aria-label={showPassword ? "Passwort verbergen" : "Passwort anzeigen"} aria-pressed={showPassword}>{showPassword ? "Verbergen" : "Anzeigen"}</button></div></>}
+          <label htmlFor="email">E-Mail-Adresse</label><input ref={emailInputRef} id="email" name="email" type="email" value={email} onChange={(event) => { setEmail(event.target.value); if (mode === "verify") setConfirmationCode(""); }} placeholder="du@beispiel.de" autoComplete="email" required />
+          {mode === "verify" && <><label htmlFor="confirmation-code">Bestätigungscode</label><input id="confirmation-code" name="confirmation-code" type="text" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={confirmationCode} onChange={(event) => setConfirmationCode(event.target.value)} placeholder="6-stelliger Code" required /><p className="form-note recovery-note">Gib den Code aus deiner Bestätigungsmail ein. Falls du einen Link erhalten hast, kannst du auch diesen verwenden.</p></>}
+          {(mode === "signup" || mode === "signin") && <><label htmlFor="password">Passwort</label><div className="password-field"><input id="password" name="password" type={showPassword ? "text" : "password"} value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Mindestens 6 Zeichen" minLength={6} autoComplete={mode === "signup" ? "new-password" : "current-password"} required /><button className="password-toggle" type="button" onClick={() => setShowPassword((current) => !current)} aria-label={showPassword ? "Passwort verbergen" : "Passwort anzeigen"} aria-pressed={showPassword}>{showPassword ? "Verbergen" : "Anzeigen"}</button></div></>}
           {mode === "signin" && <button className="forgot-password" type="button" onClick={() => { setMode("recovery"); setPassword(""); setError(""); setMessage(""); }}>Kennwort vergessen?</button>}
           {mode === "recovery" && <p className="form-note recovery-note">Gib deine E-Mail-Adresse ein. Du erhältst einen Link, mit dem du ein neues Kennwort festlegen kannst.</p>}
           {mode === "signup" && <label className="check-row"><input type="checkbox" checked={isAdult} onChange={(event) => setIsAdult(event.target.checked)} required /><span>Ich bin mindestens 16 Jahre alt.</span></label>}
           {error && <p className="form-message form-error" role="alert">{error}</p>}
           {message && <p className="form-message form-success" role="status">{message}</p>}
-          <button className="button button-dark button-wide" type="submit" disabled={loading}>{loading ? "Wird verarbeitet ..." : mode === "signup" ? "Konto erstellen" : mode === "recovery" ? "Link senden" : "Anmelden"} <span aria-hidden="true">↗</span></button>
-          <button className="mode-toggle" type="button" disabled={loading} onClick={() => { setMode(mode === "signup" || mode === "recovery" ? "signin" : "signup"); setError(""); setMessage(""); }}>{mode === "signup" ? "Ich habe bereits ein Konto" : mode === "recovery" ? "Zurück zur Anmeldung" : "Neues Konto erstellen"}</button>
+          <button className="button button-dark button-wide" type="submit" disabled={loading || authLoading}>{loading ? "Wird verarbeitet ..." : mode === "signup" ? "Konto erstellen" : mode === "verify" ? "Code bestätigen" : mode === "recovery" ? "Link senden" : "Anmelden"} <span aria-hidden="true">↗</span></button>
+          {mode === "verify" && <button className="mode-toggle" type="button" disabled={loading} onClick={() => void resendConfirmation()}>Bestätigungsmail erneut senden</button>}
+          {(mode === "signup" || mode === "signin") && <button className="mode-toggle" type="button" disabled={loading} onClick={() => { setMode("verify"); setPassword(""); setConfirmationCode(""); setError(""); setMessage(""); }}>E-Mail mit Code bestätigen</button>}
+          <button className="mode-toggle" type="button" disabled={loading} onClick={() => { setMode(mode === "signup" || mode === "recovery" || mode === "verify" ? "signin" : "signup"); setConfirmationCode(""); setError(""); setMessage(""); }}>{mode === "signup" ? "Ich habe bereits ein Konto" : mode === "recovery" || mode === "verify" ? "Zurück zur Anmeldung" : "Neues Konto erstellen"}</button>
           <p className="form-note">Deine Zugangsdaten werden direkt von Supabase verarbeitet. KnitAlong speichert kein Passwort.</p>
         </form>}
       </section>
