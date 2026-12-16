@@ -1,5 +1,9 @@
 This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
 
+## Homebildschirm
+
+Auf der Startseite unterstützt „Auf dem Homebildschirm speichern“ die Installation: Auf unterstützten Android-Browsern öffnet sich der Installationsdialog; andernfalls zeigt der Button eine Anleitung. Auf iPhone und iPad erfolgt das Hinzufügen über das Teilen-Menü in Safari. Für die Installation ist HTTPS erforderlich (lokal ist localhost möglich); eine Offline-Nutzung ist nicht eingerichtet.
+
 ## Kennwort-Wiederherstellung
 
 Die Kennwort-Wiederherstellung führt auch bei einer lokalen Anfrage zur Vercel-App unter `https://knitalong.vercel.app/kennwort-zuruecksetzen`. Diese vollständige Adresse muss im Supabase-Dashboard unter **Authentication → URL Configuration → Redirect URLs** erlaubt sein. Setze dort außerdem die **Site URL** auf `https://knitalong.vercel.app` und richte den E-Mail-Versand ein. Die Supabase-E-Mail-Vorlage für die Kennwort-Wiederherstellung muss den Bestätigungslink (`{{ .ConfirmationURL }}`) enthalten. Nach Änderungen muss ein neuer Link angefordert werden; bereits versendete Links behalten ihre bisherige Rücksprungadresse.
